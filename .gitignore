@@ -11,3 +11,8 @@ wheels/
 
 # vscode
 .vscode
+
+# log
+cifar10
+imagenet_results
+mnist_demo

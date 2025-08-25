@@ -5,24 +5,17 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "lightning>=2.5.3",
     "numpy>=2.3.2",
     "onnx>=1.18.0",
+    "scipy>=1.16.1",
+    "tensorboard>=2.20.0",
     "thop>=0.1.1.post2209072238",
     "torch",
+    "torchvision>=0.23.0",
 ]
 
-
-
-[tool.uv.sources]
-torch = [
-  { index = "pytorch-cpu" },
+[dependency-groups]
+dev = [
+    "ipython>=9.4.0",
 ]
-torchvision = [
-  { index = "pytorch-cpu" },
-]
-
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
