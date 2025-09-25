@@ -16,3 +16,5 @@ wheels/
 cifar10
 imagenet_results
 mnist_demo
+
+*.onnx

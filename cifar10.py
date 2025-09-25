@@ -10,7 +10,10 @@ from torch.utils.data import DataLoader
 import pytorch_lightning as L
 from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.strategies import DDPStrategy
-
+import torch.utils.data.distributed as dist
+from torch.utils.data.distributed import DistributedSampler
+import os
+from focal_loss import FocalLoss
 
 torch.set_float32_matmul_precision('medium')
 SEED = 42
@@ -51,6 +54,8 @@ def accuracy(output, target, topk=(1, 5)):
         res.append(acc.item())
     
     return res
+
+
 
 
 class UViT_Classifier(nn.Module):
@@ -115,25 +120,36 @@ class UViT_Classifier_CLS(nn.Module):
 class DEMO(L.LightningModule):
     def __init__(self):
         super(DEMO, self).__init__()
-        img_size = 128
-        uvit = UViT(img_size=img_size, patch=8, in_chans=3, embed_dim=384) #  layers_config=[(0.5, 8), (1, 4), (1, 2)],
+        img_size = 64
+        uvit = UViT(img_size=img_size, patch=8, in_chans=3, embed_dim=384, learnable_pos_embed=True, mid_pos_embed=True, 
+                    attn_drop=0.1, mlp_drop=0.01) #  layers_config=[(0.5, 8), (1, 4), (1, 2)],
         self.model = UViT_Classifier_CLS(uvit, num_classes=10)
-        self.transform = transforms.Compose([
+        self.train_transform = transforms.Compose([
+            transforms.ToTensor(),
+            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            transforms.Resize((img_size, img_size)),
+            # transforms.RandomHorizontalFlip(0.1),
+            # transforms.RandomVerticalFlip(0.1),
+        ])
+        self.val_transform = transforms.Compose([
             transforms.ToTensor(),
             transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
             transforms.Resize((img_size, img_size))
         ])
-        self.lr = 5e-5
+        self.lr = 1e-4
         self.training_step_outputs = []
+        self.loss = FocalLoss(gamma=1.5, alpha=0.25, num_classes=10, reduction='mean')
         
     def training_step(self, batch, batch_idx):
         self.log('lr', self.optimizers(False).param_groups[0]['lr'], prog_bar=True, rank_zero_only=True)
         x, y = batch
         y_hat = self.model(x)
-        loss = F.cross_entropy(y_hat, y)
-        y_hat = y_hat.argmax(dim=1)
-        acc = (y_hat == y).sum() / len(y)
-        self.training_step_outputs.append((loss, acc))
+        loss = self.loss(y_hat, y)
+        
+        with torch.no_grad():
+            y_hat = y_hat.argmax(dim=1)
+            acc = (y_hat == y).sum() / len(y)
+            self.training_step_outputs.append((loss, acc))
         return loss
     
     def on_train_epoch_end(self):
@@ -147,24 +163,24 @@ class DEMO(L.LightningModule):
 
     def configure_optimizers(self):
         optimizer = torch.optim.AdamW(self.parameters(), lr=self.lr)
-        lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, eta_min=self.lr * 1e-1, T_max=50)
+        lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, eta_min=self.lr * 1e-1, T_0=10, T_mult=2)
         return {
             "optimizer": optimizer,
             "lr_scheduler": lr_scheduler,
         }
 
     def train_dataloader(self):
-        transform = self.transform
+        transform = self.train_transform
         train_dataset = CIFAR10(root='/home/shared/CIFAR10', train=True, download=True, transform=transform)
         return DataLoader(train_dataset, batch_size=512, shuffle=True)
 
     def val_dataloader(self):
-        transform = self.transform
+        transform = self.train_transform
         val_dataset = CIFAR10(root='/home/shared/CIFAR10', train=False, download=True, transform=transform)
         return DataLoader(val_dataset, batch_size=256, shuffle=False)
     
     def test_dataloader(self):
-        transform = self.transform
+        transform = self.val_transform
         val_dataset = MNIST(root='/home/shared/mnist', train=False, download=True, transform=transform)
         return DataLoader(val_dataset, batch_size=128, shuffle=False)
     
@@ -194,7 +210,7 @@ def mnist_demo():
     
     demo = DEMO()
     # strategy = DDPStrategy(find_unused_parameters=False, static_graph=True)
-    trainer = L.Trainer(devices=[1], max_epochs=-1, log_every_n_steps=30, default_root_dir="./cifar10", callbacks=[ckpt_callback_best, ckpt_callback_last], precision="bf16-mixed")
+    trainer = L.Trainer(devices=[4, 5, 6, 7], max_epochs=-1, log_every_n_steps=30, default_root_dir="./cifar10", callbacks=[ckpt_callback_best, ckpt_callback_last], precision="bf16-mixed")
     trainer.fit(demo)
     # trainer.test(demo)
 
